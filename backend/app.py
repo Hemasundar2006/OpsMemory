@@ -115,11 +115,17 @@ def troubleshooting(issue):
 def terms(s):
     return set(re.findall(r"[a-z0-9]+",s.lower())) - set("the of a an to was is for with that user please issue problem how can we i my on in and when after again".split())
 
-async def lookup(row):
+async def lookup(row, request=None):
     issue=row["symptoms"]
     kb=bank_id()
+    params=[SERVICE,kb,row["id"]]
+    visibility=""
+    identity=session_identity(request) if request is not None else None
+    if identity and identity["role"]!="investigator":
+        visibility=" AND i.created_by=%s"
+        params.append(identity["username"])
     with connect() as con:
-        rows=con.execute("SELECT i.id,i.symptoms,i.root_cause,i.resolution,r.doc FROM incidents i JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.service_id=%s AND i.status='resolved' AND r.bank_id=%s AND i.id<>%s",(SERVICE,kb,row["id"])).fetchall()
+        rows=con.execute("SELECT i.id,i.symptoms,i.root_cause,i.resolution,r.doc FROM incidents i JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.service_id=%s AND i.status='resolved' AND r.bank_id=%s AND i.id<>%s"+visibility,params).fetchall()
     if not rows:
         return {"state":"no_match","steps":troubleshooting(issue)}
     try:
@@ -152,7 +158,7 @@ async def lookup(row):
     if len(ranked)>1 and ranked[0][0]-ranked[1][0]<.12 and ranked[0][1]["resolution"]!=ranked[1][1]["resolution"]:
         return {"state":"ambiguous","steps":troubleshooting(issue)}
     source=ranked[0][1]
-    return {"state":"match","source":source["id"],"cause":source["root_cause"],"fix":source["resolution"]}
+    return {"state":"match","source":source["id"],"cause":source["root_cause"],"fix":source["resolution"],"steps":[source["resolution"],"Confirm the affected service has recovered and the original symptom is gone.","If the problem returns, report the new error and timestamp so the investigator can compare the recurrence."],"previous_report":True}
 
 @api.get("")
 def tickets(request:Request):
@@ -180,11 +186,11 @@ async def create(body:TicketInput,request:Request):
     ticket=row_for(ticket_id,request)
     if ticket["symptoms"]!=issue:
         raise HTTPException(409,"This request was already used for a different issue.")
-    return {"ticket":ticket,"answer":await lookup(ticket)}
+    return {"ticket":ticket,"answer":await lookup(ticket,request)}
 
 @api.post("/{ticket_id}/search")
 async def search(ticket_id:str,request:Request):
-    return await lookup(row_for(ticket_id,request))
+    return await lookup(row_for(ticket_id,request),request)
 
 @api.post("/{ticket_id}/resolve",dependencies=[Depends(require_investigator)])
 async def resolve(ticket_id:str,body:FixInput,request:Request):
