@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, UUID4
 
@@ -224,6 +224,10 @@ app.mount("/frontend/assets",StaticFiles(directory=DIST / "assets",check_dir=Fal
 @app.get("/")
 @app.get("/frontend/")
 def index():
+    # The production UI is hosted by Vercel.  Keep the API service healthy
+    # when Render deploys only the backend and therefore has no frontend/dist.
+    if not (DIST / "index.html").is_file():
+        return JSONResponse({"status": "ok", "service": "opsmemory-api", "frontend": "deployed separately"})
     return FileResponse(DIST / "index.html")
 
 GRAPH_TAG = "opsmemory-verified-fix"
