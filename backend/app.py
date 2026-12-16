@@ -76,6 +76,10 @@ class FixInput(BaseModel):
     fix: str = Field(min_length=5,max_length=1600)
     confirmed: bool
 
+class PreviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid",str_strip_whitespace=True)
+    issue: str = Field(min_length=10,max_length=1600)
+
 def safe(text):
     """Only clean summaries are eligible for external knowledge storage."""
     patterns = [
@@ -116,17 +120,20 @@ def troubleshooting(issue):
 def terms(s):
     return set(re.findall(r"[a-z0-9]+",s.lower())) - set("the of a an to was is for with that user please issue problem how can we i my on in and when after again".split())
 
-async def lookup(row, request=None):
-    issue=row["symptoms"]
+async def lookup_issue(issue, request=None, exclude_id=None):
     kb=bank_id()
-    params=[SERVICE,kb,row["id"]]
+    params=[SERVICE,kb]
+    exclusion=""
+    if exclude_id:
+        exclusion=" AND i.id<>%s"
+        params.append(exclude_id)
     visibility=""
     identity=session_identity(request) if request is not None else None
     if identity and identity["role"]!="investigator":
         visibility=" AND i.created_by=%s"
         params.append(identity["username"])
     with connect() as con:
-        rows=con.execute("SELECT i.id,i.symptoms,i.root_cause,i.resolution,r.doc FROM incidents i JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.service_id=%s AND i.status='resolved' AND r.bank_id=%s AND i.id<>%s"+visibility,params).fetchall()
+        rows=con.execute("SELECT i.id,i.symptoms,i.root_cause,i.resolution,r.doc FROM incidents i JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.service_id=%s AND i.status='resolved' AND r.bank_id=%s"+exclusion+visibility,params).fetchall()
     if not rows:
         return {"state":"no_match","steps":troubleshooting(issue)}
     try:
@@ -161,6 +168,9 @@ async def lookup(row, request=None):
     source=ranked[0][1]
     return {"state":"match","source":source["id"],"cause":source["root_cause"],"fix":source["resolution"],"steps":[source["resolution"],"Confirm the affected service has recovered and the original symptom is gone.","If the problem returns, report the new error and timestamp so the investigator can compare the recurrence."],"previous_report":True}
 
+async def lookup(row, request=None):
+    return await lookup_issue(row["symptoms"], request, row["id"])
+
 @api.get("")
 def tickets(request:Request):
     identity=session_identity(request)
@@ -175,6 +185,11 @@ def tickets(request:Request):
 @api.get("/{ticket_id}")
 def get_ticket(ticket_id:str,request:Request):
     return row_for(ticket_id,request)
+
+@api.post("/preview")
+async def preview(body:PreviewInput,request:Request):
+    issue=safe(body.issue)
+    return {"answer":await lookup_issue(issue,request)}
 
 @api.post("",status_code=201)
 async def create(body:TicketInput,request:Request):

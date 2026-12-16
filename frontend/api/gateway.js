@@ -1,5 +1,5 @@
 const upstream = 'https://opsmemory-j1al.onrender.com';
-const routes = /^\/api\/(?:session(?:\/(?:login|logout))?|tickets(?:\/OPS-[a-f0-9]{32}(?:\/(?:search|resolve))?)?|assistant\/turn|graph-summary)$/i;
+const routes = /^\/api\/(?:session(?:\/(?:login|logout))?|tickets(?:\/(?:preview|OPS-[a-f0-9]{32}(?:\/(?:search|resolve))?))?|assistant\/turn|graph-summary)$/i;
 
 function json(status, detail) {
   return Response.json({detail}, {status, headers: {'Cache-Control': 'no-store'}});
