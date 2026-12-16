@@ -52,10 +52,9 @@ def create_account(username,password, *, first_only=False):
     salt=secrets.token_bytes(16)
     with connect() as con:
         if first_only:
-            con.execute("BEGIN IMMEDIATE")
             if con.execute("SELECT 1 FROM accounts LIMIT 1").fetchone():
                 return False
-        row=con.execute("INSERT OR IGNORE INTO accounts VALUES(?,?,?)",(username,salt,digest(password,salt)))
+        row=con.execute("INSERT INTO accounts VALUES(?,?,?) ON CONFLICT(username) DO NOTHING",(username,salt,digest(password,salt)))
         return row.rowcount==1
 
 class Credentials(BaseModel):
@@ -106,7 +105,8 @@ def login(body:Credentials,request:Request,response:Response):
     username=body.username.lower().strip()
     with connect() as con:
         con.execute("DELETE FROM login_attempts WHERE attempted_at<?",(now-WINDOW,))
-        attempts=con.execute("SELECT COUNT(*) FROM login_attempts WHERE client=?",(client,)).fetchone()[0]
+        attempts=con.execute("SELECT COUNT(*) AS count FROM login_attempts WHERE client=?",(client,)).fetchone()
+        attempts=attempts["count"] if isinstance(attempts, dict) else attempts[0]
         if attempts>=20:
             raise HTTPException(429,"Too many attempts. Try again later.")
         con.execute("INSERT INTO login_attempts VALUES(?,?)",(client,now))

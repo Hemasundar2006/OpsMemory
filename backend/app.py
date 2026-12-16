@@ -44,7 +44,7 @@ async def lifespan(app):
     init_accounts()
     bootstrap_account()
     with connect() as con:
-        con.execute("INSERT OR IGNORE INTO services(id,name) VALUES(?,?)",(SERVICE,"OpsMemory Live"))
+        con.execute("INSERT INTO services(id,name) VALUES(?,?) ON CONFLICT(id) DO NOTHING",(SERVICE,"OpsMemory Live"))
         con.execute("CREATE TABLE IF NOT EXISTS live_fix_refs (ticket_id TEXT PRIMARY KEY REFERENCES incidents(id), bank_id TEXT NOT NULL, doc TEXT NOT NULL)")
     try:
         yield
@@ -155,7 +155,7 @@ async def lookup(row):
 @api.get("")
 def tickets():
     with connect() as con:
-        return [dict(row) for row in con.execute("SELECT id,title,status,created_at FROM incidents WHERE service_id=? ORDER BY created_at DESC,rowid DESC LIMIT 100",(SERVICE,))]
+        return [dict(row) for row in con.execute("SELECT id,title,status,created_at FROM incidents WHERE service_id=? ORDER BY created_at DESC,id DESC LIMIT 100",(SERVICE,))]
 
 @api.get("/{ticket_id}")
 def get_ticket(ticket_id:str):

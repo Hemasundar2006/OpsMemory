@@ -1,24 +1,32 @@
-"""Local SQLite storage for operational records (not Hindsight memories)."""
+"""Database access for OpsMemory."""
 from contextlib import contextmanager
 from pathlib import Path
-import os
-import sqlite3
-import logging
-import tempfile
+import logging, os, sqlite3, tempfile
 from functools import lru_cache
 
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / "data" / "opsmemory.db"
 
+class PostgresConnection:
+    def __init__(self, connection):
+        self.connection = connection
+    def execute(self, query, params=None):
+        query = query.replace("?", "%s")
+        return self.connection.execute(query, params or ())
+    def executescript(self, script):
+        for statement in script.split(";"):
+            if statement.strip():
+                self.execute(statement)
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return self.connection.__exit__(*args)
 
 @lru_cache(maxsize=1)
 def _temporary_directory():
-    logging.getLogger("uvicorn.error").warning(
-        "Temporary SQLite storage enabled. Tickets will be lost on restart or redeploy."
-    )
+    logging.getLogger("uvicorn.error").warning("Temporary SQLite storage enabled. Tickets will be lost on restart or redeploy.")
     return tempfile.TemporaryDirectory(prefix="opsmemory-")
 
-
-def database_path():
+def _sqlite_path():
     mode = os.getenv("OPSMEMORY_STORAGE", "persistent").strip().lower()
     if mode == "temporary":
         return Path(_temporary_directory().name) / "opsmemory.db"
@@ -26,58 +34,53 @@ def database_path():
         raise RuntimeError("OPSMEMORY_STORAGE must be persistent or temporary.")
     return Path(os.getenv("OPSMEMORY_DB_PATH") or DEFAULT_PATH)
 
-
 @contextmanager
 def connect(path=None):
-    path = Path(path) if path is not None else database_path()
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if database_url:
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+            with psycopg.connect(database_url, row_factory=dict_row) as connection:
+                yield PostgresConnection(connection)
+            return
+        except Exception as exc:
+            raise RuntimeError("Cannot connect to PostgreSQL. Check DATABASE_URL.") from exc
+    sqlite_path = Path(path) if path is not None else _sqlite_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(path, timeout=5)
+        sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(sqlite_path, timeout=5)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
     except (OSError, sqlite3.OperationalError) as exc:
-        raise RuntimeError(
-            f"Cannot open SQLite database at {path}. Check that OPSMEMORY_DB_PATH "
-            "points to a file on a writable mounted disk. For a disposable demo "
-            "only, set OPSMEMORY_STORAGE=temporary (data lost on restart)."
-        ) from exc
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
+        raise RuntimeError(f"Cannot open SQLite database at {sqlite_path}.") from exc
     try:
         with connection:
             yield connection
     finally:
         connection.close()
 
-
 def init_database(path=None):
     with connect(path) as con:
-        con.executescript("""
-        BEGIN;
-        CREATE TABLE IF NOT EXISTS services (
-            id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE, owner TEXT,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE TABLE IF NOT EXISTS incidents (
-            id TEXT PRIMARY KEY NOT NULL, service_id TEXT NOT NULL REFERENCES services(id),
-            title TEXT NOT NULL, symptoms TEXT NOT NULL, severity TEXT NOT NULL
-                CHECK (severity IN ('SEV-1','SEV-2','SEV-3','SEV-4')),
-            status TEXT NOT NULL DEFAULT 'open'
-                CHECK (status IN ('open','investigating','resolved')),
-            root_cause TEXT, resolution TEXT, resolved_at TEXT, hindsight_document_id TEXT,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE TABLE IF NOT EXISTS runbooks (
-            id TEXT PRIMARY KEY NOT NULL, service_id TEXT NOT NULL REFERENCES services(id),
-            title TEXT NOT NULL, instructions TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE TABLE IF NOT EXISTS feedback (
-            id INTEGER PRIMARY KEY, incident_id TEXT NOT NULL REFERENCES incidents(id),
-            verdict TEXT NOT NULL CHECK (verdict IN ('helpful','partly_helpful','not_helpful')),
-            notes TEXT NOT NULL DEFAULT '', actual_root_cause TEXT, successful_action TEXT,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE INDEX IF NOT EXISTS idx_incidents_service_status ON incidents(service_id, status);
-        CREATE INDEX IF NOT EXISTS idx_runbooks_service ON runbooks(service_id);
-        CREATE INDEX IF NOT EXISTS idx_feedback_incident ON feedback(incident_id);
-        COMMIT;
-        """)
+        if os.getenv("DATABASE_URL", "").strip():
+            con.executescript("""
+            CREATE TABLE IF NOT EXISTS services (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE, owner TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS incidents (id TEXT PRIMARY KEY NOT NULL, service_id TEXT NOT NULL REFERENCES services(id), title TEXT NOT NULL, symptoms TEXT NOT NULL, severity TEXT NOT NULL CHECK (severity IN ('SEV-1','SEV-2','SEV-3','SEV-4')), status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','investigating','resolved')), root_cause TEXT, resolution TEXT, resolved_at TIMESTAMPTZ, hindsight_document_id TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS runbooks (id TEXT PRIMARY KEY NOT NULL, service_id TEXT NOT NULL REFERENCES services(id), title TEXT NOT NULL, instructions TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS feedback (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, incident_id TEXT NOT NULL REFERENCES incidents(id), verdict TEXT NOT NULL CHECK (verdict IN ('helpful','partly_helpful','not_helpful')), notes TEXT NOT NULL DEFAULT '', actual_root_cause TEXT, successful_action TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE INDEX IF NOT EXISTS idx_incidents_service_status ON incidents(service_id, status);
+            CREATE INDEX IF NOT EXISTS idx_runbooks_service ON runbooks(service_id);
+            CREATE INDEX IF NOT EXISTS idx_feedback_incident ON feedback(incident_id);
+            """)
+        else:
+            con.executescript("""
+            BEGIN;
+            CREATE TABLE IF NOT EXISTS services (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE, owner TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS incidents (id TEXT PRIMARY KEY NOT NULL, service_id TEXT NOT NULL REFERENCES services(id), title TEXT NOT NULL, symptoms TEXT NOT NULL, severity TEXT NOT NULL CHECK (severity IN ('SEV-1','SEV-2','SEV-3','SEV-4')), status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','investigating','resolved')), root_cause TEXT, resolution TEXT, resolved_at TEXT, hindsight_document_id TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS runbooks (id TEXT PRIMARY KEY NOT NULL, service_id TEXT NOT NULL REFERENCES services(id), title TEXT NOT NULL, instructions TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY, incident_id TEXT NOT NULL REFERENCES incidents(id), verdict TEXT NOT NULL CHECK (verdict IN ('helpful','partly_helpful','not_helpful')), notes TEXT NOT NULL DEFAULT '', actual_root_cause TEXT, successful_action TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE INDEX IF NOT EXISTS idx_incidents_service_status ON incidents(service_id, status);
+            CREATE INDEX IF NOT EXISTS idx_runbooks_service ON runbooks(service_id);
+            CREATE INDEX IF NOT EXISTS idx_feedback_incident ON feedback(incident_id);
+            COMMIT;
+            """)
