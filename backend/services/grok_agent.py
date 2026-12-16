@@ -16,15 +16,14 @@ def _call(messages):
     api_key = os.getenv("XAI_API_KEY", "").strip()
     if not api_key:
         raise GrokError("Set XAI_API_KEY to enable the guided incident agent.")
-    endpoint = os.getenv("XAI_BASE_URL", "https://api.x.ai/v1/chat/completions").rstrip("/")
-    if not endpoint.endswith("/chat/completions"):
-        endpoint += "/chat/completions"
-    payload = json.dumps({
-        "model": os.getenv("XAI_MODEL", "grok-4.7"),
-        "messages": messages,
-        "temperature": 0.2,
-        "max_tokens": 700,
-    }).encode()
+    endpoint = os.getenv("XAI_BASE_URL", "https://api.x.ai/v1/responses").rstrip("/")
+    if endpoint.endswith("/chat/completions"):
+        payload_data = {"model": os.getenv("XAI_MODEL", "grok-4.7"), "messages": messages, "temperature": 0.2, "max_tokens": 700}
+    else:
+        if not endpoint.endswith("/responses"):
+            endpoint += "/responses"
+        payload_data = {"model": os.getenv("XAI_MODEL", "grok-4.7"), "input": messages, "store": False}
+    payload = json.dumps(payload_data).encode()
     request = Request(endpoint, data=payload, method="POST", headers={
         "Authorization": "Bearer " + api_key,
         "Content-Type": "application/json",
@@ -36,6 +35,10 @@ def _call(messages):
     except HTTPError as exc:
         detail = exc.read(2000).decode("utf-8", "replace")
         logger.error("xAI Grok request failed: status=%s body=%s", exc.code, detail[:1000])
+        try:
+            provider_message = json.loads(detail).get("error", {}).get("message", "")
+        except ValueError:
+            provider_message = ""
         if exc.code in (401, 403):
             raise GrokError("Grok API authentication failed. Check XAI_API_KEY in Render.") from exc
         if exc.code == 404:
@@ -43,7 +46,11 @@ def _call(messages):
         if exc.code == 429:
             raise GrokError("Grok API rate limit reached. Try again shortly.") from exc
         if 400 <= exc.code < 500:
-            raise GrokError("Grok rejected the request. Check XAI_MODEL and the API configuration.") from exc
+            safe_detail = str(provider_message).replace("\n", " ")[:240]
+            message = "Grok rejected the request. Check XAI_MODEL and the API configuration."
+            if safe_detail:
+                message += " Provider: " + safe_detail
+            raise GrokError(message) from exc
         raise GrokError("The guided incident agent is temporarily unavailable.") from exc
     except (URLError, TimeoutError, OSError) as exc:
         logger.error("xAI Grok network request failed: %s", exc)
@@ -52,7 +59,15 @@ def _call(messages):
         raise GrokError("The guided incident agent returned an oversized response.")
     try:
         body = json.loads(raw)
-        content = body["choices"][0]["message"]["content"]
+        if "output" in body:
+            content = "".join(
+                part.get("text", "")
+                for item in body.get("output", [])
+                for part in item.get("content", [])
+                if part.get("type") == "output_text"
+            )
+        else:
+            content = body["choices"][0]["message"]["content"]
         if not isinstance(content, str):
             return content
         cleaned = content.strip()
