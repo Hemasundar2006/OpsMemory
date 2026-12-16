@@ -1,4 +1,5 @@
 """Grok-powered adaptive incident intake."""
+import logging
 import re
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -6,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from accounts import authorize
 from services.grok_agent import GrokError, ask_grok
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/assistant", dependencies=[Depends(authorize)])
 
@@ -65,6 +68,9 @@ async def turn(body: TurnInput):
         result = await ask_grok(messages)
     except GrokError as exc:
         raise HTTPException(503, str(exc)) from None
+    except Exception:
+        logger.exception("Unexpected guided incident agent failure")
+        raise HTTPException(503, "The guided incident agent failed unexpectedly. Check Render logs.") from None
     if not isinstance(result, dict):
         raise HTTPException(503, "The guided incident agent returned an invalid response.")
     done = bool(result.get("done"))
