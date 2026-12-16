@@ -35,13 +35,10 @@ async def lifespan(app):
         "https://api.hindsight.ai","https://api.hindsight.vectorize.io"
     }:
         raise RuntimeError("Use the official Hindsight Cloud API URL.")
-    path = os.getenv("OPSMEMORY_DB_PATH","")
-    if not path or not Path(path).is_absolute():
-        raise RuntimeError("Set OPSMEMORY_DB_PATH to an absolute file path on persistent storage.")
     init_database()
     init_accounts()
     with connect() as con:
-        con.execute("INSERT OR IGNORE INTO services(id,name) VALUES(?,?)",(SERVICE,"OpsMemory Live"))
+        con.execute("INSERT INTO services(id,name) VALUES(%s,%s) ON CONFLICT(id) DO NOTHING",(SERVICE,"OpsMemory Live"))
         con.execute("CREATE TABLE IF NOT EXISTS live_fix_refs (ticket_id TEXT PRIMARY KEY REFERENCES incidents(id), bank_id TEXT NOT NULL, doc TEXT NOT NULL)")
     try:
         yield
@@ -91,7 +88,7 @@ def safe(text):
 
 def row_for(ticket_id):
     with connect() as con:
-        row=con.execute("SELECT i.id,i.title,i.symptoms,i.status,i.root_cause,i.resolution,i.created_at,r.bank_id,r.doc FROM incidents i LEFT JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.id=? AND i.service_id=?",(ticket_id,SERVICE)).fetchone()
+        row=con.execute("SELECT i.id,i.title,i.symptoms,i.status,i.root_cause,i.resolution,i.created_at,r.bank_id,r.doc FROM incidents i LEFT JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.id=%s AND i.service_id=%s",(ticket_id,SERVICE)).fetchone()
     if not row:
         raise HTTPException(404,"Ticket not found.")
     out=dict(row)
@@ -114,7 +111,7 @@ async def lookup(row):
     issue=row["symptoms"]
     kb=bank_id()
     with connect() as con:
-        rows=con.execute("SELECT i.id,i.symptoms,i.root_cause,i.resolution,r.doc FROM incidents i JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.service_id=? AND i.status='resolved' AND r.bank_id=? AND i.id<>?",(SERVICE,kb,row["id"])).fetchall()
+        rows=con.execute("SELECT i.id,i.symptoms,i.root_cause,i.resolution,r.doc FROM incidents i JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.service_id=%s AND i.status='resolved' AND r.bank_id=%s AND i.id<>%s",(SERVICE,kb,row["id"])).fetchall()
     if not rows:
         return {"state":"no_match","steps":troubleshooting(issue)}
     try:
@@ -152,7 +149,7 @@ async def lookup(row):
 @api.get("")
 def tickets():
     with connect() as con:
-        return [dict(row) for row in con.execute("SELECT id,title,status,created_at FROM incidents WHERE service_id=? ORDER BY created_at DESC,rowid DESC LIMIT 100",(SERVICE,))]
+        return [dict(row) for row in con.execute("SELECT id,title,status,created_at FROM incidents WHERE service_id=%s ORDER BY created_at DESC,id DESC LIMIT 100",(SERVICE,))]
 
 @api.get("/{ticket_id}")
 def get_ticket(ticket_id:str):
@@ -164,7 +161,7 @@ async def create(body:TicketInput):
     issue=safe(body.issue)
     title=issue.splitlines()[0][:125]
     with connect() as con:
-        con.execute("INSERT INTO incidents(id,service_id,title,symptoms,severity) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING",(ticket_id,SERVICE,title,issue,"SEV-3"))
+        con.execute("INSERT INTO incidents(id,service_id,title,symptoms,severity) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING",(ticket_id,SERVICE,title,issue,"SEV-3"))
     ticket=row_for(ticket_id)
     if ticket["symptoms"]!=issue:
         raise HTTPException(409,"This request was already used for a different issue.")
@@ -184,8 +181,8 @@ async def resolve(ticket_id:str,body:FixInput):
         doc="live-fix-"+ticket_id.lower()
         kb=bank_id()
         with connect() as con:
-            con.execute("UPDATE incidents SET status='resolved',root_cause=?,resolution=?,resolved_at=COALESCE(resolved_at,CURRENT_TIMESTAMP) WHERE id=? AND service_id=?",(cause,fix,ticket_id,SERVICE))
-            con.execute("DELETE FROM live_fix_refs WHERE ticket_id=?",(ticket_id,))
+            con.execute("UPDATE incidents SET status='resolved',root_cause=%s,resolution=%s,resolved_at=COALESCE(resolved_at,CURRENT_TIMESTAMP) WHERE id=%s AND service_id=%s",(cause,fix,ticket_id,SERVICE))
+            con.execute("DELETE FROM live_fix_refs WHERE ticket_id=%s",(ticket_id,))
         content=json.dumps({"ticket_id":ticket_id,"issue":ticket["symptoms"],"confirmed_cause":cause,"verified_fix":fix},ensure_ascii=False)
         try:
             result=await asyncio.wait_for(get_hindsight_client().aretain(bank_id=kb,document_id=doc,content=content,update_mode="replace",tags=[GRAPH_TAG],observation_scopes="per_tag"),15)
@@ -194,7 +191,7 @@ async def resolve(ticket_id:str,body:FixInput):
         except Exception:
             return {"ticket":row_for(ticket_id),"memory_saved":False}
         with connect() as con:
-            con.execute("INSERT INTO live_fix_refs(ticket_id,bank_id,doc) VALUES(?,?,?)",(ticket_id,kb,doc))
+            con.execute("INSERT INTO live_fix_refs(ticket_id,bank_id,doc) VALUES(%s,%s,%s)",(ticket_id,kb,doc))
         return {"ticket":row_for(ticket_id),"memory_saved":True}
 
 app.include_router(api)

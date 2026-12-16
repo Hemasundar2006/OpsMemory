@@ -6,7 +6,7 @@ The app serves React and the ticket API on the same origin. It does not load the
 
 - HINDSIGHT_API_KEY: server-only secret. Never add it to the React app or include it in source control.
 - OPSMEMORY_BANK_ID: use the private Hindsight bank `opsmemory-live` configured for this workspace. Use a bank reserved for this workspace. HINDSIGHT_BASE_URL is optional and defaults to the official Cloud API.
-- OPSMEMORY_DB_PATH: absolute path on a persistent, writable volume, e.g. /data/opsmemory.db. Use a new database file; keep one replica/worker. Back up the volume. Never ship the laptop database or .env.
+- DATABASE_URL: the PostgreSQL connection string from the Render database. Keep it server-side and never commit it or the local .env.
 - Choose the port assigned by your host. Health check: GET /health.
 
 ## User flow
@@ -25,7 +25,7 @@ Do not enter customer identities, secrets, or raw logs. Ticket summaries are sen
 Open Memory graph summary and choose Get graph summary. Counts and common topics come from the live bank graph for verified fixes only. An empty graph is expected until fixes have been saved and indexed. Links are not proof of root cause.
 
 ## Run locally on Windows
-Run run.cmd in the project folder and open http://127.0.0.1:8022/. Use the workspace username and password from your account setup. Configure a fresh installation from .env.example.
+Run run.cmd in the project folder and open http://127.0.0.1:8022/. Use the workspace username and password from your account setup. Configure a PostgreSQL connection in the private .env file using .env.example as a guide.
 
 ## Build and start without containers
 From frontend, run npm ci and npm run build. From backend, install requirements with python -m pip install -r requirements.txt. Start with python -m uvicorn app:app --host 0.0.0.0 --port 8080 --workers 1, substituting the host-assigned port and configuring HTTPS at the host.
