@@ -1,10 +1,12 @@
 """Small OpenAI-compatible client for the xAI Grok API."""
 import asyncio
 import json
+import logging
 import os
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+logger = logging.getLogger(__name__)
 
 class GrokError(RuntimeError):
     pass
@@ -32,7 +34,20 @@ def _call(messages):
     try:
         with urlopen(request, timeout=18) as response:
             raw = response.read(1_000_001)
-    except (HTTPError, URLError, TimeoutError) as exc:
+    except HTTPError as exc:
+        detail = exc.read(2000).decode("utf-8", "replace")
+        logger.error("xAI Grok request failed: status=%s body=%s", exc.code, detail[:1000])
+        if exc.code in (401, 403):
+            raise GrokError("Grok API authentication failed. Check XAI_API_KEY in Render.") from exc
+        if exc.code == 404:
+            raise GrokError("The configured Grok model or endpoint was not found. Check XAI_MODEL.") from exc
+        if exc.code == 429:
+            raise GrokError("Grok API rate limit reached. Try again shortly.") from exc
+        if 400 <= exc.code < 500:
+            raise GrokError("Grok rejected the request. Check XAI_MODEL and the API configuration.") from exc
+        raise GrokError("The guided incident agent is temporarily unavailable.") from exc
+    except (URLError, TimeoutError, OSError) as exc:
+        logger.error("xAI Grok network request failed: %s", exc)
         raise GrokError("The guided incident agent is temporarily unavailable.") from exc
     if len(raw) > 1_000_000:
         raise GrokError("The guided incident agent returned an oversized response.")
