@@ -25,7 +25,7 @@ LOOPBACK = {"127.0.0.1","localhost","::1"}
 def init_accounts():
     with connect() as con:
         con.executescript("""
-        CREATE TABLE IF NOT EXISTS accounts(username TEXT PRIMARY KEY, salt BLOB NOT NULL, password_hash BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS accounts(username TEXT PRIMARY KEY, salt BYTEA NOT NULL, password_hash BYTEA NOT NULL);
         CREATE TABLE IF NOT EXISTS account_sessions(token_hash TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES accounts(username), expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS login_attempts(client TEXT NOT NULL, attempted_at INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS attempts_by_client ON login_attempts(client,attempted_at);
