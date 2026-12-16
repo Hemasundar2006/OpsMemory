@@ -35,11 +35,12 @@ async def lifespan(app):
         "https://api.hindsight.ai","https://api.hindsight.vectorize.io"
     }:
         raise RuntimeError("Use the official Hindsight Cloud API URL.")
+    database_url = os.getenv("DATABASE_URL", "").strip()
     path = os.getenv("OPSMEMORY_DB_PATH","")
-    if os.getenv("OPSMEMORY_STORAGE", "").strip().lower() != "temporary" and (
+    if not database_url and os.getenv("OPSMEMORY_STORAGE", "").strip().lower() != "temporary" and (
         not path or not Path(path).is_absolute()
     ):
-        raise RuntimeError("Set OPSMEMORY_DB_PATH to an absolute file path on persistent storage.")
+        raise RuntimeError("Set DATABASE_URL for PostgreSQL or OPSMEMORY_DB_PATH for persistent SQLite storage.")
     init_database()
     init_accounts()
     bootstrap_account()
