@@ -1,0 +1,259 @@
+"""OpsMemory ticket API and application entry point."""
+import asyncio
+import json
+import os
+import re
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, UUID4
+
+from services.database import connect, init_database
+from accounts import authorize, init_accounts, session_router
+from services.hindsight_client import get_hindsight_client
+
+ROOT = Path(__file__).resolve().parents[1]
+DIST = ROOT / "frontend" / "dist"
+SERVICE = "opsmemory-live"
+lock = asyncio.Lock()
+
+def bank_id():
+    value = os.getenv("OPSMEMORY_BANK_ID", "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", value) or value == "1124" or value.startswith("opsmemory-demo-"):
+        raise RuntimeError("Configure a separate OPSMEMORY_BANK_ID for live ticket history.")
+    return value
+
+@asynccontextmanager
+async def lifespan(app):
+    bank_id()
+    if not os.getenv("HINDSIGHT_API_KEY"):
+        raise RuntimeError("Set HINDSIGHT_API_KEY in server secrets.")
+    if os.getenv("HINDSIGHT_BASE_URL", "https://api.hindsight.ai").rstrip("/") not in {
+        "https://api.hindsight.ai","https://api.hindsight.vectorize.io"
+    }:
+        raise RuntimeError("Use the official Hindsight Cloud API URL.")
+    path = os.getenv("OPSMEMORY_DB_PATH","")
+    if not path or not Path(path).is_absolute():
+        raise RuntimeError("Set OPSMEMORY_DB_PATH to an absolute file path on persistent storage.")
+    init_database()
+    init_accounts()
+    with connect() as con:
+        con.execute("INSERT OR IGNORE INTO services(id,name) VALUES(?,?)",(SERVICE,"OpsMemory Live"))
+        con.execute("CREATE TABLE IF NOT EXISTS live_fix_refs (ticket_id TEXT PRIMARY KEY REFERENCES incidents(id), bank_id TEXT NOT NULL, doc TEXT NOT NULL)")
+    try:
+        yield
+    finally:
+        client = getattr(get_hindsight_client, "cache_info", None)
+        if client is not None and client().currsize:
+            await get_hindsight_client().aclose()
+
+app = FastAPI(title="OpsMemory", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+api = APIRouter(prefix="/api/tickets", dependencies=[Depends(authorize)])
+
+@app.middleware("http")
+async def headers(request, call_next):
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    return response
+
+@app.get("/health")
+def health():
+    return {"status":"ok"}
+
+class TicketInput(BaseModel):
+    model_config = ConfigDict(extra="forbid",str_strip_whitespace=True)
+    request_id: UUID4
+    issue: str = Field(min_length=10,max_length=1600)
+
+class FixInput(BaseModel):
+    model_config = ConfigDict(extra="forbid",str_strip_whitespace=True)
+    cause: str = Field(min_length=3,max_length=1000)
+    fix: str = Field(min_length=5,max_length=1600)
+    confirmed: bool
+
+def safe(text):
+    """Only clean summaries are eligible for external knowledge storage."""
+    patterns = [
+        r"(?is)-----BEGIN [^\n]*PRIVATE KEY-----.*?-----END [^\n]*PRIVATE KEY-----",
+        r"(?i)\b(?:bearer\s+[A-Za-z0-9._~+/=-]+|(?:api[-_ ]?key|password|secret|token)\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;]+))",
+        r"\b(?:hsk_|sk-)[A-Za-z0-9_-]{8,}\b",
+        r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
+    ]
+    for pattern in patterns:
+        text = re.sub(pattern, "[redacted]", text)
+    return text
+
+def row_for(ticket_id):
+    with connect() as con:
+        row=con.execute("SELECT i.id,i.title,i.symptoms,i.status,i.root_cause,i.resolution,i.created_at,r.bank_id,r.doc FROM incidents i LEFT JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.id=? AND i.service_id=?",(ticket_id,SERVICE)).fetchone()
+    if not row:
+        raise HTTPException(404,"Ticket not found.")
+    out=dict(row)
+    out["memory_saved"] = out.pop("bank_id") == bank_id() and bool(out["doc"])
+    out.pop("doc")
+    return out
+
+def troubleshooting(issue):
+    s=issue.lower()
+    if re.search(r"\b(?:timeout|slow|502|503|504|queue|latency)\b",s):
+        return ["Check the error timestamp against service logs and any recent changes.","Compare request latency, queue depth, and worker capacity with a healthy period.","Confirm which component fails before changing settings."]
+    if re.search(r"\b(?:login|password|session|auth|401|403)\b",s):
+        return ["Confirm the exact error and whether it affects more than one account.","Check sign-in logs, account status and recent configuration changes.","Verify the expected permissions; do not share passwords or tokens."]
+    return ["Record the exact error, time, and steps to reproduce.","Check recent changes and review logs for the affected feature.","Verify the cause before changing anything. Save the fix only after it works."]
+
+def terms(s):
+    return set(re.findall(r"[a-z0-9]+",s.lower())) - set("the of a an to was is for with that user please issue problem how can we i my on in and when after again".split())
+
+async def lookup(row):
+    issue=row["symptoms"]
+    kb=bank_id()
+    with connect() as con:
+        rows=con.execute("SELECT i.id,i.symptoms,i.root_cause,i.resolution,r.doc FROM incidents i JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.service_id=? AND i.status='resolved' AND r.bank_id=? AND i.id<>?",(SERVICE,kb,row["id"])).fetchall()
+    if not rows:
+        return {"state":"no_match","steps":troubleshooting(issue)}
+    try:
+        recall=await asyncio.wait_for(get_hindsight_client().arecall(bank_id=kb,query=safe(issue)[:1200],tags=[GRAPH_TAG],tags_match="all_strict"),12)
+    except Exception:
+        return {"state":"unavailable","steps":troubleshooting(issue)}
+    by_doc={r["doc"]:r for r in rows}
+    current=terms(issue)
+    hits={}
+    for hit in recall.results:
+        value=hit.text if isinstance(hit.text,str) else ""
+        linked=by_doc.get(getattr(hit,"document_id",None))
+        if linked is None:
+            ids=re.findall(r"\bOPS-[0-9a-fA-F]{32}\b",value)
+            linked=next((by_doc["live-fix-"+x.lower()] for x in ids if "live-fix-"+x.lower() in by_doc),None)
+        if not linked:
+            continue
+        prev=terms(linked["symptoms"])
+        shared=current & prev
+        cur_codes={x for x in current if re.fullmatch(r"[45]\d\d",x)}
+        old_codes={x for x in prev if re.fullmatch(r"[45]\d\d",x)}
+        if cur_codes and old_codes and cur_codes.isdisjoint(old_codes):
+            continue
+        score=len(shared)/max(min(len(current),len(prev)),1)
+        if len(shared)>=2 and score>=.30:
+            hits[linked["id"]]=(score,linked)
+    ranked=sorted(hits.values(),key=lambda item:item[0],reverse=True)
+    if not ranked:
+        return {"state":"no_match","steps":troubleshooting(issue)}
+    if len(ranked)>1 and ranked[0][0]-ranked[1][0]<.12 and ranked[0][1]["resolution"]!=ranked[1][1]["resolution"]:
+        return {"state":"ambiguous","steps":troubleshooting(issue)}
+    source=ranked[0][1]
+    return {"state":"match","source":source["id"],"cause":source["root_cause"],"fix":source["resolution"]}
+
+@api.get("")
+def tickets():
+    with connect() as con:
+        return [dict(row) for row in con.execute("SELECT id,title,status,created_at FROM incidents WHERE service_id=? ORDER BY created_at DESC,rowid DESC LIMIT 100",(SERVICE,))]
+
+@api.get("/{ticket_id}")
+def get_ticket(ticket_id:str):
+    return row_for(ticket_id)
+
+@api.post("",status_code=201)
+async def create(body:TicketInput):
+    ticket_id="OPS-"+body.request_id.hex
+    issue=safe(body.issue)
+    title=issue.splitlines()[0][:125]
+    with connect() as con:
+        con.execute("INSERT INTO incidents(id,service_id,title,symptoms,severity) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING",(ticket_id,SERVICE,title,issue,"SEV-3"))
+    ticket=row_for(ticket_id)
+    if ticket["symptoms"]!=issue:
+        raise HTTPException(409,"This request was already used for a different issue.")
+    return {"ticket":ticket,"answer":await lookup(ticket)}
+
+@api.post("/{ticket_id}/search")
+async def search(ticket_id:str):
+    return await lookup(row_for(ticket_id))
+
+@api.post("/{ticket_id}/resolve")
+async def resolve(ticket_id:str,body:FixInput):
+    if not body.confirmed:
+        raise HTTPException(422,"Confirm the fix worked first.")
+    async with lock:
+        ticket=row_for(ticket_id)
+        cause,fix=safe(body.cause),safe(body.fix)
+        doc="live-fix-"+ticket_id.lower()
+        kb=bank_id()
+        with connect() as con:
+            con.execute("UPDATE incidents SET status='resolved',root_cause=?,resolution=?,resolved_at=COALESCE(resolved_at,CURRENT_TIMESTAMP) WHERE id=? AND service_id=?",(cause,fix,ticket_id,SERVICE))
+            con.execute("DELETE FROM live_fix_refs WHERE ticket_id=?",(ticket_id,))
+        content=json.dumps({"ticket_id":ticket_id,"issue":ticket["symptoms"],"confirmed_cause":cause,"verified_fix":fix},ensure_ascii=False)
+        try:
+            result=await asyncio.wait_for(get_hindsight_client().aretain(bank_id=kb,document_id=doc,content=content,update_mode="replace",tags=[GRAPH_TAG],observation_scopes="per_tag"),15)
+            if getattr(result,"success",True) is False:
+                raise RuntimeError("Not accepted")
+        except Exception:
+            return {"ticket":row_for(ticket_id),"memory_saved":False}
+        with connect() as con:
+            con.execute("INSERT INTO live_fix_refs(ticket_id,bank_id,doc) VALUES(?,?,?)",(ticket_id,kb,doc))
+        return {"ticket":row_for(ticket_id),"memory_saved":True}
+
+app.include_router(api)
+app.include_router(session_router)
+app.mount("/frontend/assets",StaticFiles(directory=DIST / "assets",check_dir=False),name="assets")
+
+@app.get("/")
+@app.get("/frontend/")
+def index():
+    return FileResponse(DIST / "index.html")
+
+GRAPH_TAG = "opsmemory-verified-fix"
+
+def fetch_graph():
+    from urllib.parse import urlencode
+    from urllib.request import Request as HttpRequest, build_opener, HTTPRedirectHandler
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs):
+            return None
+
+    base = os.getenv("HINDSIGHT_BASE_URL","https://api.hindsight.ai").rstrip("/")
+    if base not in {"https://api.hindsight.ai","https://api.hindsight.vectorize.io"}:
+        raise ValueError("Unsupported memory provider")
+    params = urlencode({"limit":150,"tags":GRAPH_TAG,"tags_match":"all_strict"})
+    req = HttpRequest(f"{base}/v1/default/banks/{bank_id()}/graph?{params}",
+        headers={"Authorization":"Bearer "+os.environ["HINDSIGHT_API_KEY"],"Accept":"application/json"})
+    with build_opener(NoRedirect).open(req,timeout=10) as res:
+        raw = res.read(2_000_001)
+    if len(raw)>2_000_000:
+        raise ValueError("Graph response exceeds supported size")
+    return json.loads(raw)
+
+def summarize_graph(payload):
+    from collections import Counter
+    nodes = {str(n["data"]["id"]):n["data"] for n in payload["nodes"] if n.get("data",{}).get("id")}
+    edges = {}
+    for edge in payload["edges"]:
+        e = edge.get("data",{})
+        source,target = str(e.get("source","")),str(e.get("target",""))
+        if source==target or source not in nodes or target not in nodes:
+            continue
+        kind = re.sub(r"[^a-z_]+","",str(e.get("linkType","")).lower()) or "other"
+        key = (tuple(sorted((source,target))), kind)
+        edges.setdefault(key,e)
+    kinds=Counter(key[1] for key in edges)
+    shared=Counter()
+    for (_,kind),edge in edges.items():
+        label = safe(str(edge.get("entityName") or "")).strip()[:90]
+        if kind=="entity" and label and label not in ("[redacted]","None"):
+            shared[label]+=1
+    return {"memory_count":len(nodes),"connection_count":len(edges),
+        "link_types":[{"label":k,"count":v} for k,v in kinds.most_common(5)],
+        "shared_entities":[{"label":k,"count":v} for k,v in shared.most_common(5)],
+        "is_sample":len(nodes)>=150 or int(payload.get("total_units") or 0)>len(nodes)}
+
+@app.get("/api/graph-summary",dependencies=[Depends(authorize)])
+def graph_summary():
+    try:
+        return summarize_graph(fetch_graph())
+    except Exception:
+        raise HTTPException(503,"Hindsight graph is temporarily unavailable. Try again.") from None
