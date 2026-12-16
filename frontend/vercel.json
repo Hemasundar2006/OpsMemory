@@ -1,0 +1,31 @@
+{
+  "framework": "vite",
+  "buildCommand": "npm run build -- --base /",
+  "outputDirectory": "dist",
+  "rewrites": [
+    {
+      "source": "/api/session",
+      "destination": "/api/gateway?target=/api/session"
+    },
+    {
+      "source": "/api/session/:action",
+      "destination": "/api/gateway?target=/api/session/:action"
+    },
+    {
+      "source": "/api/tickets",
+      "destination": "/api/gateway?target=/api/tickets"
+    },
+    {
+      "source": "/api/tickets/:id",
+      "destination": "/api/gateway?target=/api/tickets/:id"
+    },
+    {
+      "source": "/api/tickets/:id/:action",
+      "destination": "/api/gateway?target=/api/tickets/:id/:action"
+    },
+    {
+      "source": "/api/graph-summary",
+      "destination": "/api/gateway?target=/api/graph-summary"
+    }
+  ]
+}

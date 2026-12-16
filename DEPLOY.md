@@ -32,3 +32,6 @@ From frontend, run npm ci and npm run build. From backend, install requirements 
 
 ## Account setup
 From the backend folder, run python accounts.py opsmemory and follow its password prompt. Run it once on the deployed server against the same persistent database as the app. For public hosting, use HTTPS; session cookies are restricted to HTTPS outside localhost. There is no public registration endpoint.
+
+## Separate frontend on Vercel
+Import this repository and set the project Root Directory to frontend. The included vercel.json builds a static React frontend and routes its API paths through a same-origin function to https://opsmemory-j1al.onrender.com. Keep requests relative to /api; direct cross-site browser calls do not keep the application's private session cookie working consistently. The frontend contains no Hindsight credentials. A Vite development server proxies /api to the same Render service. The FastAPI server can also serve the React build directly as before.
