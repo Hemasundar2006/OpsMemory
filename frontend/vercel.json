@@ -16,6 +16,10 @@
       "destination": "/api/gateway?target=/api/tickets"
     },
     {
+      "source": "/api/tickets/preview",
+      "destination": "/api/gateway?target=/api/tickets/preview"
+    },
+    {
       "source": "/api/tickets/:id",
       "destination": "/api/gateway?target=/api/tickets/:id"
     },
