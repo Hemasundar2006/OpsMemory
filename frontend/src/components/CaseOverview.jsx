@@ -1,3 +1,4 @@
+import React from 'react';
 import {ArrowUpRight,CheckCircle2,FileText,RefreshCw} from 'lucide-react';
 import StatusBadge from './StatusBadge';
 

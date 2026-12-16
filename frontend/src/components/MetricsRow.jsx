@@ -1,3 +1,4 @@
+import React from 'react';
 import {BrainCircuit,CheckCircle2,Clock3,MessageSquare} from 'lucide-react';
 
 export default function MetricsRow({items}){

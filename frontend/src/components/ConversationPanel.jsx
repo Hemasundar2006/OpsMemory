@@ -1,3 +1,4 @@
+import React from 'react';
 import {ArrowUpRight,BrainCircuit,CheckCircle2,Lightbulb,Search,ShieldCheck,Sparkles,Ticket} from 'lucide-react';
 import Answer from './Answer';
 import EmptyWorkspace from './EmptyWorkspace';

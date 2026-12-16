@@ -1,3 +1,4 @@
+import React from 'react';
 import {Activity,ArrowUpRight,ShieldCheck} from 'lucide-react';
 import {useEffect,useState} from 'react';
 import {sessionRequest} from '../lib/api';

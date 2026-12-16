@@ -1,3 +1,4 @@
+import React from 'react';
 import {ArrowUpRight,Sparkles} from 'lucide-react';
 
 export default function EmptyWorkspace({onExample}){

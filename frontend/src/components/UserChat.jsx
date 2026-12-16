@@ -1,3 +1,4 @@
+import React from 'react';
 import {useState} from 'react';
 import {Activity,ArrowUpRight,CheckCircle2,ChevronRight,MessageCircle,Plus,Send,ShieldCheck,X} from 'lucide-react';
 import {request} from '../lib/api';

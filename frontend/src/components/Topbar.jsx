@@ -1,3 +1,4 @@
+import React from 'react';
 import {ChevronRight,LogOut} from 'lucide-react';
 
 export default function Topbar({user,onLogout}){

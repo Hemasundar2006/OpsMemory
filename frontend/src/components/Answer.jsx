@@ -1,3 +1,4 @@
+import React from 'react';
 import {ArrowUpRight,BrainCircuit,RefreshCw} from 'lucide-react';
 
 export default function Answer({answer,onRetry,busy,onOpen}){

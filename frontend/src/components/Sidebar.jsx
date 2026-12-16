@@ -1,3 +1,4 @@
+import React from 'react';
 import {Activity,LayoutDashboard,Network,Plus,ShieldCheck,Ticket} from 'lucide-react';
 import StatusBadge from './StatusBadge';
 
