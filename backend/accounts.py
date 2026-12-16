@@ -30,17 +30,8 @@ def init_accounts():
         "CREATE INDEX IF NOT EXISTS attempts_by_client ON login_attempts(client,attempted_at)",
     )
     with connect() as con:
-<<<<<<< HEAD
         for statement in statements:
             con.execute(statement)
-=======
-        con.executescript("""
-        CREATE TABLE IF NOT EXISTS accounts(username TEXT PRIMARY KEY, salt BYTEA NOT NULL, password_hash BYTEA NOT NULL);
-        CREATE TABLE IF NOT EXISTS account_sessions(token_hash TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES accounts(username), expires INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS login_attempts(client TEXT NOT NULL, attempted_at INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS attempts_by_client ON login_attempts(client,attempted_at);
-        """)
->>>>>>> 156db46ec4d52e7ee6573ddc544b188a3154229e
 
 def bootstrap_account():
     username = os.getenv("OPSMEMORY_BOOTSTRAP_USERNAME", "").strip()
@@ -62,14 +53,10 @@ def create_account(username,password, *, first_only=False):
         raise ValueError("Use a password of 16–128 characters.")
     salt=secrets.token_bytes(16)
     with connect() as con:
-<<<<<<< HEAD
-        row=con.execute("INSERT INTO accounts(username,salt,password_hash) VALUES(%s,%s,%s) ON CONFLICT(username) DO NOTHING",(username,salt,digest(password,salt)))
-=======
         if first_only:
             if con.execute("SELECT 1 FROM accounts LIMIT 1").fetchone():
                 return False
-        row=con.execute("INSERT INTO accounts VALUES(?,?,?) ON CONFLICT(username) DO NOTHING",(username,salt,digest(password,salt)))
->>>>>>> 156db46ec4d52e7ee6573ddc544b188a3154229e
+        row=con.execute("INSERT INTO accounts(username,salt,password_hash) VALUES(%s,%s,%s) ON CONFLICT(username) DO NOTHING",(username,salt,digest(password,salt)))
         return row.rowcount==1
 
 class Credentials(BaseModel):
@@ -119,14 +106,8 @@ def login(body:Credentials,request:Request,response:Response):
     client=hashlib.sha256((request.client.host if request.client else "unknown").encode()).hexdigest()
     username=body.username.lower().strip()
     with connect() as con:
-<<<<<<< HEAD
         con.execute("DELETE FROM login_attempts WHERE attempted_at<%s",(now-WINDOW,))
         attempts=con.execute("SELECT COUNT(*) AS count FROM login_attempts WHERE client=%s",(client,)).fetchone()["count"]
-=======
-        con.execute("DELETE FROM login_attempts WHERE attempted_at<?",(now-WINDOW,))
-        attempts=con.execute("SELECT COUNT(*) AS count FROM login_attempts WHERE client=?",(client,)).fetchone()
-        attempts=attempts["count"] if isinstance(attempts, dict) else attempts[0]
->>>>>>> 156db46ec4d52e7ee6573ddc544b188a3154229e
         if attempts>=20:
             raise HTTPException(429,"Too many attempts. Try again later.")
         con.execute("INSERT INTO login_attempts VALUES(%s,%s)",(client,now))
