@@ -1,34 +1,14 @@
-"""Grok-powered adaptive incident intake."""
-import logging
+"""Deterministic incident intake for the requester chat."""
 import re
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from accounts import authorize
-from services.grok_agent import GrokError, ask_grok
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/assistant", dependencies=[Depends(authorize)])
 
-SYSTEM = """You are OpsMemory's incident-intake agent for an internal B2B operations team.
-Your job is to gather enough context to understand an operational problem, one concise question at a time.
-Ask a useful next question based on what the requester already answered; never repeat a known detail.
-Do not diagnose or invent facts. Ask about service, impact, timing, recent changes, observed errors, and reproduction only when useful.
-After enough context, finish and produce a clean incident summary. Finish within five requester answers.
-Never ask for passwords, API keys, tokens, customer identities, or raw secret-bearing logs.
-Return only valid JSON with exactly these fields:
-{
-  "done": boolean,
-  "question": string,
-  "assistant_message": string,
-  "summary": string,
-  "issue_text": string
-}
-When done is false, question must contain the single next question and the other final fields may be empty.
-When done is true, issue_text must contain the complete sanitized incident context in plain text and assistant_message must briefly explain what you understood.
-"""
+INITIAL_QUESTION = "Which service or area is affected?"
 
 
 class ConversationMessage(BaseModel):
@@ -39,7 +19,7 @@ class ConversationMessage(BaseModel):
 
 class TurnInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    messages: list[ConversationMessage] = Field(default_factory=list, max_length=12)
+    messages: list[ConversationMessage] = Field(default_factory=list, max_length=14)
 
 
 def scrub(text):
@@ -51,35 +31,60 @@ def scrub(text):
     ]
     for pattern in patterns:
         text = re.sub(pattern, "[redacted]", text)
-    return text
+    return text.strip()
+
+
+def question_for(answer_count, answers):
+    if answer_count == 0:
+        return INITIAL_QUESTION
+    if answer_count == 1:
+        service = answers[0].lower()
+        if re.search(r"\b(login|auth|access|password|sso|permission|401|403)\b", service):
+            return "What exact sign-in or permission error are you seeing?"
+        return "What is the main symptom or error you are seeing?"
+    if answer_count == 2:
+        return "How is this affecting you or your team?"
+    if answer_count == 3:
+        return "When did it start, and does it happen every time?"
+    if answer_count == 4:
+        return "Was there a recent deployment, configuration change, or error message?"
+    return "What is the problem you want us to investigate?"
+
+
+def incident_text(answers):
+    labels = [
+        "Affected service or area",
+        "Observed symptom or error",
+        "Business or team impact",
+        "Timing and reproduction",
+        "Recent changes or additional evidence",
+        "Requester problem statement",
+    ]
+    return "\n".join(
+        f"{label}: {answer}" for label, answer in zip(labels, answers) if answer
+    )[:1600]
 
 
 @router.post("/turn")
 async def turn(body: TurnInput):
-    requester_messages = [m for m in body.messages if m.role == "user"]
-    if not requester_messages:
-        return {"done": False, "question": "Which service or area is affected?", "assistant_message": "", "summary": "", "issue_text": ""}
-    messages = [{"role": "system", "content": SYSTEM}]
-    for message in body.messages:
-        messages.append({"role": message.role, "content": scrub(message.content)})
-    if len(requester_messages) >= 5:
-        messages.append({"role": "system", "content": "The requester has answered five questions. Finish now with the best supported incident summary."})
-    try:
-        result = await ask_grok(messages)
-    except GrokError as exc:
-        raise HTTPException(503, str(exc)) from None
-    except Exception:
-        logger.exception("Unexpected guided incident agent failure")
-        raise HTTPException(503, "The guided incident agent failed unexpectedly. Check Render logs.") from None
-    if not isinstance(result, dict):
-        raise HTTPException(503, "The guided incident agent returned an invalid response.")
-    done = bool(result.get("done"))
-    question = scrub(str(result.get("question") or ""))[:500]
-    assistant_message = scrub(str(result.get("assistant_message") or ""))[:800]
-    summary = scrub(str(result.get("summary") or ""))[:1600]
-    issue_text = scrub(str(result.get("issue_text") or ""))[:1600]
-    if not done and not question:
-        raise HTTPException(503, "The guided incident agent did not provide a next question.")
-    if done and not issue_text:
-        issue_text = summary or scrub("\n".join(m.content for m in requester_messages))[:1600]
-    return {"done": done, "question": question, "assistant_message": assistant_message, "summary": summary, "issue_text": issue_text}
+    answers = [scrub(message.content) for message in body.messages if message.role == "user"]
+    if not answers:
+        return {"done": False, "question": INITIAL_QUESTION, "assistant_message": "", "summary": "", "issue_text": ""}
+
+    if len(answers) < 6:
+        return {
+            "done": False,
+            "question": question_for(len(answers), answers),
+            "assistant_message": "",
+            "summary": "",
+            "issue_text": "",
+        }
+
+    issue_text = incident_text(answers)
+    return {
+        "done": True,
+        "question": "",
+        "assistant_message": "I have enough details to understand the incident. I’ll create the ticket and check whether a verified fix exists for a similar problem.",
+        "summary": issue_text,
+        "issue_text": issue_text,
+    }
