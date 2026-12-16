@@ -12,6 +12,38 @@ class GrokError(RuntimeError):
     pass
 
 
+def _provider_message(detail):
+    try:
+        value = json.loads(detail)
+    except (TypeError, ValueError):
+        return ""
+    error = value.get("error") if isinstance(value, dict) else None
+    if isinstance(error, dict):
+        return str(error.get("message") or "")
+    if isinstance(error, str):
+        return error
+    return ""
+
+
+def _response_content(body):
+    if isinstance(body.get("output"), list):
+        chunks = []
+        for item in body["output"]:
+            if not isinstance(item, dict):
+                continue
+            for part in item.get("content") or []:
+                if isinstance(part, dict) and part.get("type") == "output_text":
+                    text = part.get("text")
+                    if isinstance(text, str):
+                        chunks.append(text)
+        return "".join(chunks)
+    choices = body.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        message = choices[0].get("message") or {}
+        return message.get("content", "") if isinstance(message, dict) else ""
+    return ""
+
+
 def _call(messages):
     api_key = os.getenv("XAI_API_KEY", "").strip()
     if not api_key:
@@ -35,10 +67,7 @@ def _call(messages):
     except HTTPError as exc:
         detail = exc.read(2000).decode("utf-8", "replace")
         logger.error("xAI Grok request failed: status=%s body=%s", exc.code, detail[:1000])
-        try:
-            provider_message = json.loads(detail).get("error", {}).get("message", "")
-        except ValueError:
-            provider_message = ""
+        provider_message = _provider_message(detail)
         if exc.code in (401, 403):
             raise GrokError("Grok API authentication failed. Check XAI_API_KEY in Render.") from exc
         if exc.code == 404:
@@ -59,15 +88,9 @@ def _call(messages):
         raise GrokError("The guided incident agent returned an oversized response.")
     try:
         body = json.loads(raw)
-        if "output" in body:
-            content = "".join(
-                part.get("text", "")
-                for item in body.get("output", [])
-                for part in item.get("content", [])
-                if part.get("type") == "output_text"
-            )
-        else:
-            content = body["choices"][0]["message"]["content"]
+        content = _response_content(body)
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("xAI response contained no text")
         if not isinstance(content, str):
             return content
         cleaned = content.strip()
@@ -80,6 +103,7 @@ def _call(messages):
             cleaned = cleaned[start:end + 1]
         return json.loads(cleaned)
     except (KeyError, IndexError, TypeError, ValueError) as exc:
+        logger.exception("xAI Grok response parsing failed")
         raise GrokError("The guided incident agent returned an invalid response.") from exc
 
 
