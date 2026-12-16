@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, UUID4
 
 from services.database import connect, init_database
-from accounts import authorize, init_accounts, session_router
+from accounts import authorize, bootstrap_account, init_accounts, session_router
 from services.hindsight_client import get_hindsight_client
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +42,7 @@ async def lifespan(app):
         raise RuntimeError("Set OPSMEMORY_DB_PATH to an absolute file path on persistent storage.")
     init_database()
     init_accounts()
+    bootstrap_account()
     with connect() as con:
         con.execute("INSERT OR IGNORE INTO services(id,name) VALUES(?,?)",(SERVICE,"OpsMemory Live"))
         con.execute("CREATE TABLE IF NOT EXISTS live_fix_refs (ticket_id TEXT PRIMARY KEY REFERENCES incidents(id), bank_id TEXT NOT NULL, doc TEXT NOT NULL)")

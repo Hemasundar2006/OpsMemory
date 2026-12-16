@@ -3,6 +3,7 @@ import argparse
 import getpass
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import time
@@ -30,10 +31,19 @@ def init_accounts():
         CREATE INDEX IF NOT EXISTS attempts_by_client ON login_attempts(client,attempted_at);
         """)
 
+def bootstrap_account():
+    username = os.getenv("OPSMEMORY_BOOTSTRAP_USERNAME", "").strip()
+    password = os.getenv("OPSMEMORY_BOOTSTRAP_PASSWORD", "")
+    if not username and not password:
+        return
+    if not username or not password.strip():
+        raise RuntimeError("Set both OPSMEMORY_BOOTSTRAP_USERNAME and OPSMEMORY_BOOTSTRAP_PASSWORD.")
+    create_account(username, password, first_only=True)
+
 def digest(password,salt):
     return hashlib.scrypt(password.encode(),salt=salt,n=2**14,r=8,p=1,dklen=32)
 
-def create_account(username,password):
+def create_account(username,password, *, first_only=False):
     username=username.strip().lower()
     if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{2,39}",username):
         raise ValueError("Use 3–40 letters, digits, dots, underscores or hyphens for the username.")
@@ -41,6 +51,10 @@ def create_account(username,password):
         raise ValueError("Use a password of 16–128 characters.")
     salt=secrets.token_bytes(16)
     with connect() as con:
+        if first_only:
+            con.execute("BEGIN IMMEDIATE")
+            if con.execute("SELECT 1 FROM accounts LIMIT 1").fetchone():
+                return False
         row=con.execute("INSERT OR IGNORE INTO accounts VALUES(?,?,?)",(username,salt,digest(password,salt)))
         return row.rowcount==1
 
