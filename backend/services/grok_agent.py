@@ -23,8 +23,7 @@ def _call(messages):
         "model": os.getenv("XAI_MODEL", "grok-4.7"),
         "messages": messages,
         "temperature": 0.2,
-        "max_completion_tokens": 700,
-        "response_format": {"type": "json_object"},
+        "max_tokens": 700,
     }).encode()
     request = Request(endpoint, data=payload, method="POST", headers={
         "Authorization": "Bearer " + api_key,
@@ -54,7 +53,17 @@ def _call(messages):
     try:
         body = json.loads(raw)
         content = body["choices"][0]["message"]["content"]
-        return json.loads(content) if isinstance(content, str) else content
+        if not isinstance(content, str):
+            return content
+        cleaned = content.strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.split("\n", 1)[-1]
+            if cleaned.endswith("```"):
+                cleaned = cleaned[:-3].strip()
+        start, end = cleaned.find("{"), cleaned.rfind("}")
+        if start >= 0 and end > start:
+            cleaned = cleaned[start:end + 1]
+        return json.loads(cleaned)
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise GrokError("The guided incident agent returned an invalid response.") from exc
 
