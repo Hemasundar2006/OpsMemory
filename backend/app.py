@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, UUID4
 
 from services.database import connect, init_database
 from accounts import authorize, bootstrap_account, init_accounts, require_investigator, session_identity, session_router
+from assistant import router as assistant_router
 from services.hindsight_client import get_hindsight_client
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -217,6 +218,7 @@ async def resolve(ticket_id:str,body:FixInput,request:Request):
 
 app.include_router(api)
 app.include_router(session_router)
+app.include_router(assistant_router)
 app.mount("/frontend/assets",StaticFiles(directory=DIST / "assets",check_dir=False),name="assets")
 
 @app.get("/")

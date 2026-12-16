@@ -1,0 +1,48 @@
+"""Small OpenAI-compatible client for the xAI Grok API."""
+import asyncio
+import json
+import os
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+class GrokError(RuntimeError):
+    pass
+
+
+def _call(messages):
+    api_key = os.getenv("XAI_API_KEY", "").strip()
+    if not api_key:
+        raise GrokError("Set XAI_API_KEY to enable the guided incident agent.")
+    endpoint = os.getenv("XAI_BASE_URL", "https://api.x.ai/v1/chat/completions").rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint += "/chat/completions"
+    payload = json.dumps({
+        "model": os.getenv("XAI_MODEL", "grok-4.7"),
+        "messages": messages,
+        "temperature": 0.2,
+        "max_completion_tokens": 700,
+        "response_format": {"type": "json_object"},
+    }).encode()
+    request = Request(endpoint, data=payload, method="POST", headers={
+        "Authorization": "Bearer " + api_key,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    })
+    try:
+        with urlopen(request, timeout=18) as response:
+            raw = response.read(1_000_001)
+    except (HTTPError, URLError, TimeoutError) as exc:
+        raise GrokError("The guided incident agent is temporarily unavailable.") from exc
+    if len(raw) > 1_000_000:
+        raise GrokError("The guided incident agent returned an oversized response.")
+    try:
+        body = json.loads(raw)
+        content = body["choices"][0]["message"]["content"]
+        return json.loads(content) if isinstance(content, str) else content
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise GrokError("The guided incident agent returned an invalid response.") from exc
+
+
+async def ask_grok(messages):
+    return await asyncio.to_thread(_call, messages)

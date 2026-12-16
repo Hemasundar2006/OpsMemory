@@ -7,6 +7,8 @@ The app serves React and the ticket API on the same origin. It does not load the
 - HINDSIGHT_API_KEY: server-only secret. Never add it to the React app or include it in source control.
 - OPSMEMORY_BANK_ID: use the private Hindsight bank `opsmemory-live` configured for this workspace. Use a bank reserved for this workspace. HINDSIGHT_BASE_URL is optional and defaults to the official Cloud API.
 - DATABASE_URL: the PostgreSQL connection string from the Render database. Keep it server-side and never commit it or the local .env.
+- XAI_API_KEY: server-only xAI/Grok API key used by the adaptive incident-intake agent. Never expose it to the frontend.
+- XAI_MODEL: optional Grok model name, defaulting to `grok-4.7`.
 - Choose the port assigned by your host. Health check: GET /health.
 
 ## User flow

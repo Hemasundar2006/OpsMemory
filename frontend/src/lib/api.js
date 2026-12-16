@@ -11,3 +11,10 @@ export async function sessionRequest(path='',body){
  if(!response.ok)throw Error(data.detail||'Sign-in unavailable.');
  return data;
 }
+
+export async function assistantRequest(path,body){
+ const response=await fetch('/api/assistant'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const data=await response.json();
+ if(!response.ok)throw Error(data.detail||'The guided incident agent is unavailable.');
+ return data;
+}

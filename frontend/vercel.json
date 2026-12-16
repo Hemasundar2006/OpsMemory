@@ -26,6 +26,10 @@
     {
       "source": "/api/graph-summary",
       "destination": "/api/gateway?target=/api/graph-summary"
+    },
+    {
+      "source": "/api/assistant/turn",
+      "destination": "/api/gateway?target=/api/assistant/turn"
     }
   ]
 }
