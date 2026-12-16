@@ -24,10 +24,11 @@ LOOPBACK = {"127.0.0.1","localhost","::1"}
 
 def init_accounts():
     statements = (
-        "CREATE TABLE IF NOT EXISTS accounts(username TEXT PRIMARY KEY, salt BYTEA NOT NULL, password_hash BYTEA NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS accounts(username TEXT PRIMARY KEY, salt BYTEA NOT NULL, password_hash BYTEA NOT NULL, role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user','investigator')))",
         "CREATE TABLE IF NOT EXISTS account_sessions(token_hash TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES accounts(username), expires BIGINT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS login_attempts(client TEXT NOT NULL, attempted_at BIGINT NOT NULL)",
         "CREATE INDEX IF NOT EXISTS attempts_by_client ON login_attempts(client,attempted_at)",
+        "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user','investigator'))",
     )
     with connect() as con:
         for statement in statements:
@@ -40,23 +41,25 @@ def bootstrap_account():
         return
     if not username or not password.strip():
         raise RuntimeError("Set both OPSMEMORY_BOOTSTRAP_USERNAME and OPSMEMORY_BOOTSTRAP_PASSWORD.")
-    create_account(username, password, first_only=True)
+    create_account(username, password, first_only=True, role="investigator")
 
 def digest(password,salt):
     return hashlib.scrypt(password.encode(),salt=salt,n=2**14,r=8,p=1,dklen=32)
 
-def create_account(username,password, *, first_only=False):
+def create_account(username,password, *, first_only=False, role="user"):
     username=username.strip().lower()
     if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{2,39}",username):
         raise ValueError("Use 3–40 letters, digits, dots, underscores or hyphens for the username.")
     if not 16<=len(password)<=128:
         raise ValueError("Use a password of 16–128 characters.")
+    if role not in {"user","investigator"}:
+        raise ValueError("Role must be user or investigator.")
     salt=secrets.token_bytes(16)
     with connect() as con:
         if first_only:
             if con.execute("SELECT 1 FROM accounts LIMIT 1").fetchone():
                 return False
-        row=con.execute("INSERT INTO accounts(username,salt,password_hash) VALUES(%s,%s,%s) ON CONFLICT(username) DO NOTHING",(username,salt,digest(password,salt)))
+        row=con.execute("INSERT INTO accounts(username,salt,password_hash,role) VALUES(%s,%s,%s,%s) ON CONFLICT(username) DO NOTHING",(username,salt,digest(password,salt),role))
         return row.rowcount==1
 
 class Credentials(BaseModel):
@@ -81,24 +84,38 @@ def write_guard(req:Request):
 def token_digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
-def session_user(req):
+def session_identity(req):
     token=req.cookies.get(COOKIE,"")
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,100}",token):
         return None
     with connect() as con:
-        row=con.execute("SELECT username FROM account_sessions WHERE token_hash=%s AND expires>%s",
+        row=con.execute("SELECT a.username,a.role FROM account_sessions s JOIN accounts a ON a.username=s.username WHERE s.token_hash=%s AND s.expires>%s",
             (token_digest(token),int(time.time()))).fetchone()
-    return row["username"] if row else None
+    return row
+
+def session_user(req):
+    identity=session_identity(req)
+    return identity["username"] if identity else None
 
 def authorize(request:Request):
-    if not session_user(request):
+    if not session_identity(request):
         raise HTTPException(401,"Sign in to OpsMemory.")
+    if request.method not in ("GET","HEAD","OPTIONS"):
+        write_guard(request)
+
+def require_investigator(request:Request):
+    identity=session_identity(request)
+    if not identity:
+        raise HTTPException(401,"Sign in to OpsMemory.")
+    if identity["role"]!="investigator":
+        raise HTTPException(403,"Investigator access is required.")
     if request.method not in ("GET","HEAD","OPTIONS"):
         write_guard(request)
 
 @session_router.get("")
 def status(request:Request):
-    return {"username":session_user(request)}
+    identity=session_identity(request)
+    return {"username":identity["username"],"role":identity["role"]} if identity else {"username":None,"role":None}
 
 @session_router.post("/login",dependencies=[Depends(write_guard)])
 def login(body:Credentials,request:Request,response:Response):
@@ -111,7 +128,7 @@ def login(body:Credentials,request:Request,response:Response):
         if attempts>=20:
             raise HTTPException(429,"Too many attempts. Try again later.")
         con.execute("INSERT INTO login_attempts VALUES(%s,%s)",(client,now))
-        row=con.execute("SELECT salt,password_hash FROM accounts WHERE username=%s",(username,)).fetchone()
+        row=con.execute("SELECT salt,password_hash,role FROM accounts WHERE username=%s",(username,)).fetchone()
     pw=digest(body.password,row["salt"] if row else b"\x00"*16)
     if not hmac.compare_digest(pw,row["password_hash"] if row else b"\x00"*32) or not row:
         raise HTTPException(401,"Incorrect username or password.")
@@ -125,7 +142,7 @@ def login(body:Credentials,request:Request,response:Response):
         con.execute("DELETE FROM login_attempts WHERE client=%s",(client,))
     response.set_cookie(COOKIE,token,httponly=True,samesite="strict",max_age=LIFETIME,path="/",
         secure=request.url.scheme=="https" or request.url.hostname not in LOOPBACK)
-    return {"username":username}
+    return {"username":username,"role":row["role"]}
 
 @session_router.post("/logout",dependencies=[Depends(write_guard)])
 def logout(request:Request,response:Response):
@@ -140,11 +157,12 @@ def logout(request:Request,response:Response):
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description="Create a private OpsMemory account.")
     parser.add_argument("username")
+    parser.add_argument("--role", choices=("user","investigator"), default="user")
     args=parser.parse_args()
     load_dotenv(Path(__file__).resolve().parents[1]/".env")
     password=getpass.getpass("Password (at least 16 characters): ")
     if password!=getpass.getpass("Confirm password: "):
         raise SystemExit("Passwords do not match.")
     init_accounts()
-    if not create_account(args.username,password):raise SystemExit("That account already exists.")
+    if not create_account(args.username,password,role=args.role):raise SystemExit("That account already exists.")
     print(f"Account created: {args.username}")

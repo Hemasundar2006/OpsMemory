@@ -42,6 +42,7 @@ def init_database():
             status TEXT NOT NULL DEFAULT 'open'
                 CHECK (status IN ('open','investigating','resolved')),
             root_cause TEXT, resolution TEXT, resolved_at TIMESTAMPTZ,
+            created_by TEXT NOT NULL DEFAULT '',
             hindsight_document_id TEXT,
             created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
@@ -65,6 +66,7 @@ def init_database():
         "CREATE INDEX IF NOT EXISTS idx_incidents_service_status ON incidents(service_id, status)",
         "CREATE INDEX IF NOT EXISTS idx_runbooks_service ON runbooks(service_id)",
         "CREATE INDEX IF NOT EXISTS idx_feedback_incident ON feedback(incident_id)",
+        "ALTER TABLE incidents ADD COLUMN IF NOT EXISTS created_by TEXT NOT NULL DEFAULT ''",
     )
     with connect() as con:
         for statement in statements:

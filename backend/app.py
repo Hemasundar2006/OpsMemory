@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, UUID4
 
 from services.database import connect, init_database
-from accounts import authorize, bootstrap_account, init_accounts, session_router
+from accounts import authorize, bootstrap_account, init_accounts, require_investigator, session_identity, session_router
 from services.hindsight_client import get_hindsight_client
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,9 +87,16 @@ def safe(text):
         text = re.sub(pattern, "[redacted]", text)
     return text
 
-def row_for(ticket_id):
+def row_for(ticket_id, request=None):
+    params=[ticket_id,SERVICE]
+    visibility=""
+    if request is not None:
+        identity=session_identity(request)
+        if identity and identity["role"]!="investigator":
+            visibility=" AND i.created_by=%s"
+            params.append(identity["username"])
     with connect() as con:
-        row=con.execute("SELECT i.id,i.title,i.symptoms,i.status,i.root_cause,i.resolution,i.created_at,r.bank_id,r.doc FROM incidents i LEFT JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.id=%s AND i.service_id=%s",(ticket_id,SERVICE)).fetchone()
+        row=con.execute("SELECT i.id,i.title,i.symptoms,i.status,i.root_cause,i.resolution,i.created_at,r.bank_id,r.doc FROM incidents i LEFT JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.id=%s AND i.service_id=%s"+visibility,params).fetchone()
     if not row:
         raise HTTPException(404,"Ticket not found.")
     out=dict(row)
@@ -148,36 +155,43 @@ async def lookup(row):
     return {"state":"match","source":source["id"],"cause":source["root_cause"],"fix":source["resolution"]}
 
 @api.get("")
-def tickets():
+def tickets(request:Request):
+    identity=session_identity(request)
+    params=[SERVICE]
+    visibility=""
+    if identity["role"]!="investigator":
+        visibility=" AND created_by=%s"
+        params.append(identity["username"])
     with connect() as con:
-        return [dict(row) for row in con.execute("SELECT id,title,status,created_at FROM incidents WHERE service_id=%s ORDER BY created_at DESC,id DESC LIMIT 100",(SERVICE,))]
+        return [dict(row) for row in con.execute("SELECT id,title,status,created_at FROM incidents WHERE service_id=%s"+visibility+" ORDER BY created_at DESC,id DESC LIMIT 100",params)]
 
 @api.get("/{ticket_id}")
-def get_ticket(ticket_id:str):
-    return row_for(ticket_id)
+def get_ticket(ticket_id:str,request:Request):
+    return row_for(ticket_id,request)
 
 @api.post("",status_code=201)
-async def create(body:TicketInput):
+async def create(body:TicketInput,request:Request):
     ticket_id="OPS-"+body.request_id.hex
     issue=safe(body.issue)
     title=issue.splitlines()[0][:125]
+    identity=session_identity(request)
     with connect() as con:
-        con.execute("INSERT INTO incidents(id,service_id,title,symptoms,severity) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING",(ticket_id,SERVICE,title,issue,"SEV-3"))
-    ticket=row_for(ticket_id)
+        con.execute("INSERT INTO incidents(id,service_id,title,symptoms,severity,created_by) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING",(ticket_id,SERVICE,title,issue,"SEV-3",identity["username"]))
+    ticket=row_for(ticket_id,request)
     if ticket["symptoms"]!=issue:
         raise HTTPException(409,"This request was already used for a different issue.")
     return {"ticket":ticket,"answer":await lookup(ticket)}
 
 @api.post("/{ticket_id}/search")
-async def search(ticket_id:str):
-    return await lookup(row_for(ticket_id))
+async def search(ticket_id:str,request:Request):
+    return await lookup(row_for(ticket_id,request))
 
-@api.post("/{ticket_id}/resolve")
-async def resolve(ticket_id:str,body:FixInput):
+@api.post("/{ticket_id}/resolve",dependencies=[Depends(require_investigator)])
+async def resolve(ticket_id:str,body:FixInput,request:Request):
     if not body.confirmed:
         raise HTTPException(422,"Confirm the fix worked first.")
     async with lock:
-        ticket=row_for(ticket_id)
+        ticket=row_for(ticket_id,request)
         cause,fix=safe(body.cause),safe(body.fix)
         doc="live-fix-"+ticket_id.lower()
         kb=bank_id()
@@ -190,10 +204,10 @@ async def resolve(ticket_id:str,body:FixInput):
             if getattr(result,"success",True) is False:
                 raise RuntimeError("Not accepted")
         except Exception:
-            return {"ticket":row_for(ticket_id),"memory_saved":False}
+            return {"ticket":row_for(ticket_id,request),"memory_saved":False}
         with connect() as con:
             con.execute("INSERT INTO live_fix_refs(ticket_id,bank_id,doc) VALUES(%s,%s,%s)",(ticket_id,kb,doc))
-        return {"ticket":row_for(ticket_id),"memory_saved":True}
+        return {"ticket":row_for(ticket_id,request),"memory_saved":True}
 
 app.include_router(api)
 app.include_router(session_router)
@@ -249,7 +263,7 @@ def summarize_graph(payload):
         "shared_entities":[{"label":k,"count":v} for k,v in shared.most_common(5)],
         "is_sample":len(nodes)>=150 or int(payload.get("total_units") or 0)>len(nodes)}
 
-@app.get("/api/graph-summary",dependencies=[Depends(authorize)])
+@app.get("/api/graph-summary",dependencies=[Depends(require_investigator)])
 def graph_summary():
     try:
         return summarize_graph(fetch_graph())
