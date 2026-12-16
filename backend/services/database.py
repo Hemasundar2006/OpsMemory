@@ -3,15 +3,42 @@ from contextlib import contextmanager
 from pathlib import Path
 import os
 import sqlite3
+import logging
+import tempfile
+from functools import lru_cache
 
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / "data" / "opsmemory.db"
 
 
+@lru_cache(maxsize=1)
+def _temporary_directory():
+    logging.getLogger("uvicorn.error").warning(
+        "Temporary SQLite storage enabled. Tickets will be lost on restart or redeploy."
+    )
+    return tempfile.TemporaryDirectory(prefix="opsmemory-")
+
+
+def database_path():
+    mode = os.getenv("OPSMEMORY_STORAGE", "persistent").strip().lower()
+    if mode == "temporary":
+        return Path(_temporary_directory().name) / "opsmemory.db"
+    if mode != "persistent":
+        raise RuntimeError("OPSMEMORY_STORAGE must be persistent or temporary.")
+    return Path(os.getenv("OPSMEMORY_DB_PATH") or DEFAULT_PATH)
+
+
 @contextmanager
 def connect(path=None):
-    path = Path(path or os.getenv("OPSMEMORY_DB_PATH", str(DEFAULT_PATH)))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(path, timeout=5)
+    path = Path(path) if path is not None else database_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(path, timeout=5)
+    except (OSError, sqlite3.OperationalError) as exc:
+        raise RuntimeError(
+            f"Cannot open SQLite database at {path}. Check that OPSMEMORY_DB_PATH "
+            "points to a file on a writable mounted disk. For a disposable demo "
+            "only, set OPSMEMORY_STORAGE=temporary (data lost on restart)."
+        ) from exc
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     try:

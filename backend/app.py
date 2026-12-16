@@ -36,7 +36,9 @@ async def lifespan(app):
     }:
         raise RuntimeError("Use the official Hindsight Cloud API URL.")
     path = os.getenv("OPSMEMORY_DB_PATH","")
-    if not path or not Path(path).is_absolute():
+    if os.getenv("OPSMEMORY_STORAGE", "").strip().lower() != "temporary" and (
+        not path or not Path(path).is_absolute()
+    ):
         raise RuntimeError("Set OPSMEMORY_DB_PATH to an absolute file path on persistent storage.")
     init_database()
     init_accounts()
