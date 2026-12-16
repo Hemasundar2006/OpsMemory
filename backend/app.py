@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, UUID4
 
 from services.database import connect, init_database
-from accounts import authorize, init_accounts, session_router
+from accounts import authorize, bootstrap_account, init_accounts, session_router
 from services.hindsight_client import get_hindsight_client
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,10 +35,14 @@ async def lifespan(app):
         "https://api.hindsight.ai","https://api.hindsight.vectorize.io"
     }:
         raise RuntimeError("Use the official Hindsight Cloud API URL.")
+    path = os.getenv("OPSMEMORY_DB_PATH","")
+    if not path or not Path(path).is_absolute():
+        raise RuntimeError("Set OPSMEMORY_DB_PATH to an absolute file path on persistent storage.")
     init_database()
     init_accounts()
+    bootstrap_account()
     with connect() as con:
-        con.execute("INSERT INTO services(id,name) VALUES(%s,%s) ON CONFLICT(id) DO NOTHING",(SERVICE,"OpsMemory Live"))
+        con.execute("INSERT OR IGNORE INTO services(id,name) VALUES(?,?)",(SERVICE,"OpsMemory Live"))
         con.execute("CREATE TABLE IF NOT EXISTS live_fix_refs (ticket_id TEXT PRIMARY KEY REFERENCES incidents(id), bank_id TEXT NOT NULL, doc TEXT NOT NULL)")
     try:
         yield
@@ -149,7 +153,7 @@ async def lookup(row):
 @api.get("")
 def tickets():
     with connect() as con:
-        return [dict(row) for row in con.execute("SELECT id,title,status,created_at FROM incidents WHERE service_id=%s ORDER BY created_at DESC,id DESC LIMIT 100",(SERVICE,))]
+        return [dict(row) for row in con.execute("SELECT id,title,status,created_at FROM incidents WHERE service_id=? ORDER BY created_at DESC,rowid DESC LIMIT 100",(SERVICE,))]
 
 @api.get("/{ticket_id}")
 def get_ticket(ticket_id:str):

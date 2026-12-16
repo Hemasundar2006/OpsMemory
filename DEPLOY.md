@@ -31,6 +31,8 @@ Run run.cmd in the project folder and open http://127.0.0.1:8022/. Use the works
 From frontend, run npm ci and npm run build. From backend, install requirements with python -m pip install -r requirements.txt. Start with python -m uvicorn app:app --host 0.0.0.0 --port 8080 --workers 1, substituting the host-assigned port and configuring HTTPS at the host.
 
 ## Account setup
+On Render, set `OPSMEMORY_BOOTSTRAP_USERNAME` (3–40 letters, digits, dots, underscores or hyphens, starting with a letter or digit) and `OPSMEMORY_BOOTSTRAP_PASSWORD` (a unique random password of 16–128 characters) as private backend environment variables and redeploy. Startup creates the account only when the accounts table is empty. Changing these settings cannot reset an existing account. Remove both after setup on persistent storage. On temporary storage, keep both to recreate the login after data loss. Tickets and sessions still disappear when the database is replaced.
+
 From the backend folder, run python accounts.py opsmemory and follow its password prompt. Run it once on the deployed server against the same persistent database as the app. For public hosting, use HTTPS; session cookies are restricted to HTTPS outside localhost. There is no public registration endpoint.
 
 ## Separate frontend on Vercel
