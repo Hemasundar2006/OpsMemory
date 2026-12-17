@@ -14,7 +14,9 @@ export default function AppView({user,onLogout,sessionError}){
  const [items,setItems]=useState([]),[ticket,setTicket]=useState(null),[answer,setAnswer]=useState(null),[issue,setIssue]=useState(''),[busy,setBusy]=useState(''),[notice,setNotice]=useState(''),[err,setErr]=useState('');
  const submission=useRef('');
  async function reload(){setItems(await request(''))}
- useEffect(()=>{reload().catch(e=>setErr(e.message))},[]);
+ useEffect(()=>{reload().catch(e=>setErr(e.message));const timer=setInterval(()=>reload().catch(()=>{}),15000);return()=>clearInterval(timer)},[]);
+ useEffect(()=>{if(!ticket?.id)return;const timer=setInterval(()=>request('/'+ticket.id).then(setTicket).catch(()=>{}),15000);return()=>clearInterval(timer)},[ticket?.id]);
+ useEffect(()=>{let active=true;async function poll(){try{const notices=await request('/notifications');if(!active||!notices.length)return;setNotice(notices[0].content);for(const notice of notices)request('/notifications/'+notice.id+'/read',{}).catch(()=>{})}catch{}}poll();const timer=setInterval(poll,15000);return()=>{active=false;clearInterval(timer)}},[]);
  async function run(label,fn){if(busy)return;setBusy(label);setErr('');setNotice('');try{await fn()}catch(e){setErr(e.message)}finally{setBusy('')}}
  function newInvestigation(){setTicket(null);setAnswer(null);setIssue('');setNotice('');setErr('');submission.current=''}
  async function open(id){return run('Loading ticket…',async()=>{setTicket(await request('/'+id));setAnswer(null)})}

@@ -80,6 +80,23 @@ class PreviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid",str_strip_whitespace=True)
     issue: str = Field(min_length=10,max_length=1600)
 
+class TicketMessageInput(BaseModel):
+    model_config = ConfigDict(extra="forbid",str_strip_whitespace=True)
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(min_length=1,max_length=1600)
+
+class TicketCreateInput(TicketInput):
+    messages: list[TicketMessageInput] = Field(default_factory=list,max_length=30)
+
+class FeedbackInput(BaseModel):
+    model_config = ConfigDict(extra="forbid",str_strip_whitespace=True)
+    verdict: str = Field(pattern="^(resolved|not_resolved)$")
+    message: str = Field(default="",max_length=1600)
+
+class ResolutionNotification(BaseModel):
+    model_config = ConfigDict(extra="forbid",str_strip_whitespace=True)
+    content: str = Field(min_length=1,max_length=1600)
+
 def safe(text):
     """Only clean summaries are eligible for external knowledge storage."""
     patterns = [
@@ -101,13 +118,27 @@ def row_for(ticket_id, request=None):
             visibility=" AND i.created_by=%s"
             params.append(identity["username"])
     with connect() as con:
-        row=con.execute("SELECT i.id,i.title,i.symptoms,i.status,i.root_cause,i.resolution,i.created_at,r.bank_id,r.doc FROM incidents i LEFT JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.id=%s AND i.service_id=%s"+visibility,params).fetchone()
+        row=con.execute("SELECT i.id,i.title,i.symptoms,i.status,i.root_cause,i.resolution,i.created_by,i.created_at,r.bank_id,r.doc FROM incidents i LEFT JOIN live_fix_refs r ON r.ticket_id=i.id WHERE i.id=%s AND i.service_id=%s"+visibility,params).fetchone()
     if not row:
         raise HTTPException(404,"Ticket not found.")
     out=dict(row)
     out["memory_saved"] = out.pop("bank_id") == bank_id() and bool(out["doc"])
     out.pop("doc")
+    with connect() as con:
+        out["messages"] = [dict(message) for message in con.execute(
+            "SELECT id,sender_role,sender_username,content,created_at FROM incident_messages WHERE incident_id=%s ORDER BY created_at,id",
+            (ticket_id,),
+        ).fetchall()]
     return out
+
+def add_message(ticket_id, role, content, username=""):
+    if not content:
+        return
+    with connect() as con:
+        con.execute(
+            "INSERT INTO incident_messages(incident_id,sender_role,sender_username,content) VALUES(%s,%s,%s,%s)",
+            (ticket_id,role,username,content[:1600]),
+        )
 
 def troubleshooting(issue):
     s=issue.lower()
@@ -182,6 +213,25 @@ def tickets(request:Request):
     with connect() as con:
         return [dict(row) for row in con.execute("SELECT id,title,status,created_at FROM incidents WHERE service_id=%s"+visibility+" ORDER BY created_at DESC,id DESC LIMIT 100",params)]
 
+@api.get("/notifications")
+def notifications(request:Request):
+    identity=session_identity(request)
+    with connect() as con:
+        return [dict(row) for row in con.execute(
+            "SELECT id,incident_id,kind,content,created_at FROM incident_notifications WHERE recipient=%s AND read_at IS NULL ORDER BY created_at,id LIMIT 20",
+            (identity["username"],),
+        ).fetchall()]
+
+@api.post("/notifications/{notification_id}/read")
+def mark_notification_read(notification_id:int,request:Request):
+    identity=session_identity(request)
+    with connect() as con:
+        con.execute(
+            "UPDATE incident_notifications SET read_at=CURRENT_TIMESTAMP WHERE id=%s AND recipient=%s",
+            (notification_id,identity["username"]),
+        )
+    return {"ok":True}
+
 @api.get("/{ticket_id}")
 def get_ticket(ticket_id:str,request:Request):
     return row_for(ticket_id,request)
@@ -192,17 +242,38 @@ async def preview(body:PreviewInput,request:Request):
     return {"answer":await lookup_issue(issue,request)}
 
 @api.post("",status_code=201)
-async def create(body:TicketInput,request:Request):
+async def create(body:TicketCreateInput,request:Request):
     ticket_id="OPS-"+body.request_id.hex
     issue=safe(body.issue)
     title=issue.splitlines()[0][:125]
     identity=session_identity(request)
     with connect() as con:
-        con.execute("INSERT INTO incidents(id,service_id,title,symptoms,severity,created_by) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING",(ticket_id,SERVICE,title,issue,"SEV-3",identity["username"]))
+        inserted=con.execute("INSERT INTO incidents(id,service_id,title,symptoms,severity,created_by) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING",(ticket_id,SERVICE,title,issue,"SEV-3",identity["username"])).rowcount==1
+        if inserted:
+            messages=body.messages or [TicketMessageInput(role="user",content=issue)]
+            for message in messages:
+                role="requester" if message.role=="user" else message.role
+                sender=identity["username"] if role=="requester" else ""
+                con.execute("INSERT INTO incident_messages(incident_id,sender_role,sender_username,content) VALUES(%s,%s,%s,%s)",(ticket_id,role,sender,safe(message.content)))
     ticket=row_for(ticket_id,request)
     if ticket["symptoms"]!=issue:
         raise HTTPException(409,"This request was already used for a different issue.")
     return {"ticket":ticket,"answer":await lookup(ticket,request)}
+
+@api.post("/{ticket_id}/feedback")
+async def feedback(ticket_id:str,body:FeedbackInput,request:Request):
+    ticket=row_for(ticket_id,request)
+    identity=session_identity(request)
+    detail=safe(body.message)
+    content="Requester confirmed the solution resolved the problem." if body.verdict=="resolved" else "Requester marked the solution as not resolved."+(f" Additional details: {detail}" if detail else "")
+    add_message(ticket_id,"requester",content,identity["username"])
+    if body.verdict=="not_resolved":
+        with connect() as con:
+            con.execute("UPDATE incidents SET status='investigating',resolved_at=NULL WHERE id=%s AND service_id=%s",(ticket_id,SERVICE))
+            investigators=con.execute("SELECT username FROM accounts WHERE role='investigator'").fetchall()
+            for investigator in investigators:
+                con.execute("INSERT INTO incident_notifications(incident_id,recipient,kind,content) VALUES(%s,%s,%s,%s)",(ticket_id,investigator["username"],"requester_followup",f"Requester marked {ticket_id} as not resolved and added a follow-up message."))
+    return {"ticket":row_for(ticket_id,request)}
 
 @api.post("/{ticket_id}/search")
 async def search(ticket_id:str,request:Request):
@@ -220,6 +291,9 @@ async def resolve(ticket_id:str,body:FixInput,request:Request):
         with connect() as con:
             con.execute("UPDATE incidents SET status='resolved',root_cause=%s,resolution=%s,resolved_at=COALESCE(resolved_at,CURRENT_TIMESTAMP) WHERE id=%s AND service_id=%s",(cause,fix,ticket_id,SERVICE))
             con.execute("DELETE FROM live_fix_refs WHERE ticket_id=%s",(ticket_id,))
+            con.execute("INSERT INTO incident_messages(incident_id,sender_role,sender_username,content) VALUES(%s,%s,%s,%s)",(ticket_id,"investigator",session_identity(request)["username"],f"Confirmed cause: {cause}\nSuccessful action: {fix}"))
+            if ticket["created_by"]:
+                con.execute("INSERT INTO incident_notifications(incident_id,recipient,kind,content) VALUES(%s,%s,%s,%s)",(ticket_id,ticket["created_by"],"resolution_updated",f"An investigator updated the solution for {ticket_id}. Please review it and choose Resolved or Not resolved."))
         content=json.dumps({"ticket_id":ticket_id,"issue":ticket["symptoms"],"confirmed_cause":cause,"verified_fix":fix},ensure_ascii=False)
         try:
             result=await asyncio.wait_for(get_hindsight_client().aretain(bank_id=kb,document_id=doc,content=content,update_mode="replace",tags=[GRAPH_TAG],observation_scopes="per_tag"),15)

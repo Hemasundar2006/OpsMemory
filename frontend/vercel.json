@@ -20,6 +20,14 @@
       "destination": "/api/gateway?target=/api/tickets/preview"
     },
     {
+      "source": "/api/tickets/notifications",
+      "destination": "/api/gateway?target=/api/tickets/notifications"
+    },
+    {
+      "source": "/api/tickets/notifications/:id/read",
+      "destination": "/api/gateway?target=/api/tickets/notifications/:id/read"
+    },
+    {
       "source": "/api/tickets/:id",
       "destination": "/api/gateway?target=/api/tickets/:id"
     },
