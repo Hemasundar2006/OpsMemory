@@ -293,7 +293,7 @@ async def resolve(ticket_id:str,body:FixInput,request:Request):
             con.execute("DELETE FROM live_fix_refs WHERE ticket_id=%s",(ticket_id,))
             con.execute("INSERT INTO incident_messages(incident_id,sender_role,sender_username,content) VALUES(%s,%s,%s,%s)",(ticket_id,"investigator",session_identity(request)["username"],f"Confirmed cause: {cause}\nSuccessful action: {fix}"))
             if ticket["created_by"]:
-                con.execute("INSERT INTO incident_notifications(incident_id,recipient,kind,content) VALUES(%s,%s,%s,%s)",(ticket_id,ticket["created_by"],"resolution_updated",f"An investigator updated the solution for {ticket_id}. Please review it and choose Resolved or Not resolved."))
+                con.execute("INSERT INTO incident_notifications(incident_id,recipient,kind,content) VALUES(%s,%s,%s,%s)",(ticket_id,ticket["created_by"],"resolution_updated",f"An investigator updated the solution for {ticket_id}.\nConfirmed cause: {cause}\nTroubleshooting steps: {fix}\nPlease review the solution and choose Resolved or Not resolved."))
         content=json.dumps({"ticket_id":ticket_id,"issue":ticket["symptoms"],"confirmed_cause":cause,"verified_fix":fix},ensure_ascii=False)
         try:
             result=await asyncio.wait_for(get_hindsight_client().aretain(bank_id=kb,document_id=doc,content=content,update_mode="replace",tags=[GRAPH_TAG],observation_scopes="per_tag"),15)
